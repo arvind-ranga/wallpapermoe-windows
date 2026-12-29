@@ -193,12 +193,17 @@ pub fn download_to_cache(client: &reqwest::blocking::Client, url: &str) -> Resul
 }
 
 fn save_thumb(bytes: &[u8], dest: &Path) -> Option<PathBuf> {
+    // Grid thumbnails only need ~480px wide; encoding at modest JPEG quality
+    // keeps each thumb at a few tens of KB so browsing stays light.
     let img = image::load_from_memory(bytes).ok()?;
-    let thumb = img.resize(640, 640, image::imageops::FilterType::Triangle);
+    let thumb = img.resize(480, 480, image::imageops::FilterType::Triangle);
     let mut out: Vec<u8> = Vec::new();
-    thumb
-        .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Jpeg)
-        .ok()?;
+    {
+        use image::ImageEncoder;
+        let mut cursor = Cursor::new(&mut out);
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cursor, 70);
+        enc.encode_image(&thumb).ok()?;
+    }
     std::fs::create_dir_all(dest.parent()?).ok()?;
     std::fs::write(dest, &out).ok()?;
     Some(dest.to_path_buf())

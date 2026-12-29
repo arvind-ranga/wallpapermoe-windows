@@ -306,41 +306,58 @@ async fn save_to_library(
 }
 
 #[tauri::command]
-fn list_library(state: tauri::State<'_, AppState>, kind: String) -> Result<Vec<LibraryItem>, String> {
-    let mut items = Vec::new();
-    let push_dir = |dir: &Path, label: &str, items: &mut Vec<LibraryItem>| {
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.is_file() && sources::is_supported_image(&p) {
-                    // No thumbnail generation here: listing must be instant.
-                    // The frontend requests thumbnails lazily via library_thumb.
-                    items.push(LibraryItem {
-                        name: p
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_default(),
-                        path: p.to_string_lossy().to_string(),
-                        thumb_path: None,
-                        folder: label.to_string(),
-                    });
+async fn list_library(
+    state: tauri::State<'_, AppState>,
+    kind: String,
+) -> Result<Vec<LibraryItem>, String> {
+    // Runs off the UI thread: thumbnail generation for Favorites/Saved can
+    // take a moment on first visit (then it's disk-cached forever).
+    let folders = state.settings.lock().unwrap().local_folders.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut items = Vec::new();
+        // Favorites/Saved are small managed sets the user curated — generate
+        // lightweight cached thumbs for them. "My folders" can be huge, so
+        // those stream lazily as originals (thumb_path stays None).
+        let make_thumbs = kind == "favorites" || kind == "saved";
+        let mut push_dir = |dir: &Path, label: &str, items: &mut Vec<LibraryItem>| {
+            if let Ok(rd) = std::fs::read_dir(dir) {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if p.is_file() && sources::is_supported_image(&p) {
+                        let thumb_path = if make_thumbs {
+                            wallpaper::ensure_local_thumb(&p)
+                                .map(|t| t.to_string_lossy().to_string())
+                        } else {
+                            None
+                        };
+                        items.push(LibraryItem {
+                            name: p
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_default(),
+                            path: p.to_string_lossy().to_string(),
+                            thumb_path,
+                            folder: label.to_string(),
+                        });
+                    }
                 }
             }
-        }
-    };
-    match kind.as_str() {
-        "favorites" => push_dir(&settings::library_dir("favorites"), "Favorites", &mut items),
-        "saved" => push_dir(&settings::library_dir("saved"), "Saved for later", &mut items),
-        "folders" => {
-            let s = state.settings.lock().unwrap();
-            for f in &s.local_folders {
-                push_dir(Path::new(f), f, &mut items);
+        };
+        match kind.as_str() {
+            "favorites" => push_dir(&settings::library_dir("favorites"), "Favorites", &mut items),
+            "saved" => push_dir(&settings::library_dir("saved"), "Saved for later", &mut items),
+            "folders" => {
+                for f in &folders {
+                    push_dir(Path::new(f), f, &mut items);
+                }
             }
+            _ => return Err("Unknown library.".into()),
         }
-        _ => return Err("Unknown library.".into()),
-    }
-    items.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(items)
+        items.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(items)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Lazily generates (and caches) a small thumbnail for one library image.
@@ -448,19 +465,31 @@ fn open_data_dir() -> Result<(), String> {
 }
 
 #[tauri::command]
-fn clear_cache() -> Result<(), String> {
+async fn clear_cache() -> Result<(), String> {
     // Clears everything except the wallpaper currently on screen.
-    wallpaper::clear_cache()
+    tauri::async_runtime::spawn_blocking(wallpaper::clear_cache)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn cache_info() -> wallpaper::CacheStats {
-    wallpaper::cache_stats()
+async fn cache_info() -> wallpaper::CacheStats {
+    // Directory walk off the UI thread so opening Settings never stutters.
+    tauri::async_runtime::spawn_blocking(wallpaper::cache_stats)
+        .await
+        .unwrap_or(wallpaper::CacheStats {
+            files: 0,
+            size_mb: 0.0,
+            images_mb: 0.0,
+            thumbs_mb: 0.0,
+        })
 }
 
 #[tauri::command]
-fn prune_cache_old(hours: u32) -> Result<(usize, f64), String> {
-    wallpaper::prune_cache(hours)
+async fn prune_cache_old(hours: u32) -> Result<(usize, f64), String> {
+    tauri::async_runtime::spawn_blocking(move || wallpaper::prune_cache(hours))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

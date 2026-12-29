@@ -567,7 +567,7 @@ async function loadLibrary() {
     const card = document.createElement("div");
     card.className = "card";
     card.innerHTML = `
-      <img loading="lazy" decoding="async" src="${localimg(item.path)}" alt="" />
+      <img loading="lazy" decoding="async" src="${localimg(item.thumbPath || item.path)}" alt="" />
       <div class="meta">
         <div style="min-width:0">
           <div class="t">${escapeHtml(item.name)}</div>
