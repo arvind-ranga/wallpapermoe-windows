@@ -1,0 +1,11 @@
+/target/
+src-tauri/target/
+dist/
+*.log
+settings.json
+cache/
+favorites/
+saved/
+_ref_*/
+WallpaperMoe.exe
+*.pdb

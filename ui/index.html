@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>WallpaperMoe</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M3 19 9.5 8l3.2 4.6L15.4 9 21 19H3Z" fill="#fff" opacity=".95"/><circle cx="17.5" cy="6.5" r="2.2" fill="#fff"/></svg>
+      </div>
+      <div>
+        <div class="brand-name">Wallpaper<span>Moe</span></div>
+        <div class="brand-sub">Windows edition</div>
+      </div>
+    </div>
+
+    <nav class="nav" id="nav">
+      <button data-page="discover" class="active"><span class="i">◈</span> Discover</button>
+      <button data-page="sources"><span class="i">≋</span> Sources <span class="nav-badge" id="srcCount">6 on</span></button>
+      <button data-page="auto"><span class="i">↻</span> Auto-rotate</button>
+      <button data-page="library"><span class="i">▣</span> Library</button>
+      <button data-page="settings"><span class="i">⚙</span> Settings</button>
+    </nav>
+
+    <div class="side-foot">
+      <div class="side-foot-label">Now showing</div>
+      <div class="side-foot-title" id="lastApplied">Nothing applied yet</div>
+      <div class="side-foot-sub" id="lastAppliedSrc">Pick a wallpaper to begin</div>
+      <div class="ram-pill" title="Auto-rotation runs from Task Scheduler — no background process">● 0 MB idle RAM</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <!-- DISCOVER -->
+    <section class="page active" id="page-discover">
+      <div class="hero" id="hero">
+        <div class="hero-ambient" id="heroAmbient"></div>
+        <div class="hero-imgwrap"><img id="heroImg" alt="" /></div>
+        <div class="hero-info">
+          <div class="eyebrow" id="heroSource">Welcome</div>
+          <h1 id="heroTitle">Beautiful wallpapers,<br />every day.</h1>
+          <p id="heroDesc">Mix as many sources as you like — Bing, Spotlight, Wallhaven, anime, NASA and your own folders. Press Shuffle for a surprise, or pick from the gallery below.</p>
+          <div class="hero-actions">
+            <button class="btn primary" id="btnApplyHero">Apply wallpaper</button>
+            <button class="btn" id="btnFavHero" title="Save to Favorites">♥ Favorite</button>
+            <button class="btn" id="btnSaveHero" title="Save for later">Save</button>
+            <button class="btn ghost" id="btnOpenHero" title="Open original in browser">↗ Original</button>
+            <button class="btn" id="btnDownloadHero" title="Save the full-quality image into a folder you choose">⬇ Download hi-res…</button>
+            <button class="btn accent" id="btnShuffle">⚄ Surprise me</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <div class="search">
+          <span>⌕</span>
+          <input id="inQuery" type="text" placeholder="Search Wallhaven, Unsplash, Pixabay, Pexels… (empty = surprise picks)" />
+        </div>
+        <input id="inMarket" class="mini" type="text" maxlength="5" title="Bing market, e.g. en-US, en-IN, ja-JP" />
+        <select id="browseSelect" class="mini qselect wide" title="Browse all enabled sources, or just one"></select>
+        <select id="qualitySelect" class="mini qselect" title="Download quality for all sources (where the source supports it)"></select>
+        <button class="btn primary" id="btnRefresh">↻ Refresh gallery</button>
+        <span class="count" id="galleryCount"></span>
+      </div>
+      <div class="errbar" id="errbar" hidden></div>
+
+      <div class="grid" id="gallery"></div>
+      <div class="empty" id="galleryEmpty" hidden>
+        <div class="empty-icon">✦</div>
+        <p>No wallpapers loaded yet.<br />Check that at least one source is enabled, then hit Refresh.</p>
+      </div>
+    </section>
+
+    <!-- SOURCES -->
+    <section class="page" id="page-sources">
+      <h2 class="page-title">Wallpaper sources</h2>
+      <p class="page-sub">Turn on <b>several</b> at once — WallpaperMoe mixes them automatically. Auto-rotate and “Surprise me” pick a random source from your enabled set every time.</p>
+      <div class="source-grid" id="sourceGrid"></div>
+
+      <div class="panels">
+        <div class="panel">
+          <h3>Local folders</h3>
+          <p class="hint">Your own pictures. JPG, PNG, WebP, BMP and GIF are supported.</p>
+          <div id="folderList" class="folder-list"></div>
+          <button class="btn" id="btnAddFolder">＋ Add folder</button>
+        </div>
+        <div class="panel">
+          <h3>Custom HTTPS feed</h3>
+          <p class="hint">An image URL, a JSON feed with <code>url</code> fields, or a text list (one image per line).</p>
+          <input id="inCustom" class="textin" type="text" placeholder="https://example.com/feed.json" />
+          <h3 style="margin-top:20px">API keys <span class="hint">(optional — only Pixabay &amp; Pexels need one; every other source works without a key. Keys are stored only on this PC beside the app.)</span></h3>
+          <label class="flabel">Pixabay API key</label>
+          <input id="inPixabayKey" class="textin" type="password" placeholder="Free at pixabay.com/api" autocomplete="off" />
+          <div class="hint" style="margin-top:5px">Get a free key: pixabay.com/api → sign up → “API” (takes ~1 min)</div>
+          <label class="flabel">Pexels API key</label>
+          <input id="inPexelsKey" class="textin" type="password" placeholder="Free at pexels.com/api" autocomplete="off" />
+          <div class="hint" style="margin-top:5px">Get a free key: pexels.com/api → sign up → generate key</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- AUTO -->
+    <section class="page" id="page-auto">
+      <h2 class="page-title">Auto-rotate</h2>
+      <p class="page-sub">Works even when WallpaperMoe is closed — and still uses <b>0 MB idle RAM</b>. A Windows Task Scheduler job wakes the app for a second, changes the wallpaper from your enabled sources, and exits. No tray icon, no service.</p>
+
+      <div class="panel wide">
+        <div class="row-between">
+          <div>
+            <h3 style="margin:0">Automatic rotation</h3>
+            <div class="hint" id="scheduleStatus">Checking…</div>
+          </div>
+          <label class="switch big"><input type="checkbox" id="autoToggle" /><span class="track"></span></label>
+        </div>
+        <div class="sub-label">Change every</div>
+        <div class="preset-row" id="presetRow"></div>
+        <div class="row-inline">
+          <label>Custom minutes</label>
+          <input id="inCustomMinutes" type="number" min="1" max="10080" class="numin" placeholder="e.g. 45" />
+          <button class="btn" id="btnCustomMinutes">Use custom</button>
+          <span class="hint">1 minute to 7 days (10 080)</span>
+        </div>
+        <div class="hero-actions" style="margin-top:18px">
+          <button class="btn accent" id="btnNextNow">↻ Apply next wallpaper now</button>
+        </div>
+      </div>
+
+      <div class="panel wide">
+        <h3>Fit on screen</h3>
+        <div class="segmented" id="fitSegmented"></div>
+        <p class="hint">Fill crops to your screen (recommended). Span stretches one picture across multiple monitors.</p>
+      </div>
+    </section>
+
+    <!-- LIBRARY -->
+    <section class="page" id="page-library">
+      <h2 class="page-title">Library</h2>
+      <p class="page-sub">Pictures you saved live here, beside the app — fully portable.</p>
+      <div class="tabs" id="libraryTabs">
+        <button data-kind="favorites" class="active">♥ Favorites</button>
+        <button data-kind="saved">Saved for later</button>
+        <button data-kind="folders">My folders</button>
+      </div>
+      <div class="grid" id="libraryGrid"></div>
+      <div class="empty" id="libraryEmpty" hidden>
+        <div class="empty-icon">▣</div>
+        <p id="libraryEmptyText">Nothing here yet. Hover a wallpaper and press ♥ to keep it.</p>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section class="page" id="page-settings">
+      <h2 class="page-title">Settings</h2>
+      <p class="page-sub">Everything is stored in <code id="dataDirLabel">…</code> beside the portable EXE. Move the EXE and your settings, favorites and schedule come with it (re-enable Auto once after moving).</p>
+      <div class="panels single">
+        <div class="panel">
+          <h3>Fit on screen</h3>
+          <div class="segmented" id="fitSegmented2"></div>
+          <h3 style="margin-top:22px">Bing region</h3>
+          <label class="flabel">Market code (e.g. en-US, en-IN, ja-JP)</label>
+          <input id="inMarket2" class="textin" type="text" maxlength="5" />
+          <h3 style="margin-top:22px">Download quality</h3>
+          <div class="segmented" id="qualitySegmented"></div>
+          <p class="hint">Applies to every source that supports it (Picsum, Wallhaven, Unsplash, Pixabay, Pexels, Bing). Fixed-resolution sources keep their native size.</p>
+          <h3 style="margin-top:22px">Cache</h3>
+          <p class="hint">Wallpapers and thumbnails are cached on disk in <code>cache/</code> beside the app, so browsing and auto-rotate don’t re-download the same picture.</p>
+          <p class="hint" id="cacheStats" style="margin:8px 0 12px">Checking cache…</p>
+          <div class="hero-actions">
+            <button class="btn" id="btnOpenData">Open data folder</button>
+            <button class="btn" id="btnPrune24">Keep only last 24 hours</button>
+            <button class="btn danger" id="btnClearCache">Clear all cache</button>
+          </div>
+          <p class="hint">Cleanup never deletes the wallpaper currently on your desktop. Rotation history is logged to <code>next.log</code> — handy for checking the scheduler worked.</p>
+        </div>
+        <div class="panel">
+          <h3>About</h3>
+          <p class="hint" style="line-height:1.7">
+            WallpaperMoe Windows 2.0 — a fast Rust desktop app. One portable EXE,
+            no installer, no background service.<br /><br />
+            Sources: Bing, Windows Spotlight, Wallhaven, Picsum,
+            Nekos.best, Wikipedia, Unsplash, Google Pixel, OWalls, Lemmy,
+            Peapix, Pixabay, Pexels, custom feeds and your
+            local folders.<br /><br />
+            Wallpapers belong to their respective owners; provider terms apply.
+          </p>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+<div class="loading" id="loading" hidden><div class="spinner"></div><span id="loadingText">Loading…</span></div>
+
+<script src="app.js"></script>
+</body>
+</html>
