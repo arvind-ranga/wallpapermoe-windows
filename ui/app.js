@@ -1,4 +1,4 @@
-const { invoke } = window.__TAURI__.core;
+const { invoke, convertFileSrc } = window.__TAURI__.core;
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -21,8 +21,10 @@ const FITS = [
   ["center", "Center"], ["tile", "Tile"], ["span", "Span"],
 ];
 
+// Local files are served by Tauri's built-in asset protocol (the reliable
+// path — a custom protocol turned out to be rejected by WebView2).
 function localimg(path) {
-  return "localimg://serve/?path=" + encodeURIComponent(path);
+  return convertFileSrc(path);
 }
 function imgSrc(c) {
   if (c.thumbLocal) return localimg(c.thumbLocal);
@@ -197,28 +199,57 @@ async function saveCandidate(c, kind, btn) {
   }
 }
 
-async function loadDiscover() {
-  setLoading(true, browseOnly ? "Fetching from that one source…" : "Fetching fresh wallpapers from your sources…");
+let refreshing = false;
+
+async function loadDiscover(force = false) {
+  if (refreshing) return;
+  // Instant path: show the cached gallery (same sources/query/quality) right
+  // away, then re-fetch in the background. The full-screen spinner is never
+  // used for browsing — only the Refresh button label shows progress.
+  if (!force && !candidates.length) {
+    try {
+      const cached = await invoke("cached_discover", { only: browseOnly || null });
+      if (cached && cached.candidates && cached.candidates.length) {
+        candidates = cached.candidates;
+        if (cached.errors && cached.errors.length) showErrors(cached.errors);
+        if (!selected) selectCandidate(candidates[0], false);
+        renderGallery();
+      }
+    } catch {}
+  }
+  const btn = $("#btnRefresh");
+  const hadGallery = candidates.length > 0;
+  if (!hadGallery) $("#galleryCount").textContent = "Fetching wallpapers…";
+  refreshing = true;
+  btn.disabled = true;
+  const oldLabel = btn.textContent;
+  btn.textContent = "↻ Refreshing…";
   try {
     const res = await invoke("discover", { only: browseOnly || null });
     candidates = res.candidates || [];
-    const errbar = $("#errbar");
-    if (res.errors && res.errors.length) {
-      errbar.hidden = false;
-      errbar.innerHTML = res.errors
-        .map(([src, msg]) => `<b>${escapeHtml(src)}</b>: ${escapeHtml(msg)}`)
-        .join(" · ");
-    } else {
-      errbar.hidden = true;
-      errbar.innerHTML = "";
-    }
+    showErrors(res.errors);
     if (selected && !candidates.some((c) => c.id === selected.id)) selected = null;
     if (candidates.length && !selected) selectCandidate(candidates[0], false);
     renderGallery();
   } catch (e) {
-    toast("Discover failed: " + e, 5000);
+    if (!candidates.length) toast("Discover failed: " + e, 5000);
   } finally {
-    setLoading(false);
+    refreshing = false;
+    btn.disabled = false;
+    btn.textContent = oldLabel;
+  }
+}
+
+function showErrors(errors) {
+  const errbar = $("#errbar");
+  if (errors && errors.length) {
+    errbar.hidden = false;
+    errbar.innerHTML = errors
+      .map(([src, msg]) => `<b>${escapeHtml(src)}</b>: ${escapeHtml(msg)}`)
+      .join(" · ");
+  } else {
+    errbar.hidden = true;
+    errbar.innerHTML = "";
   }
 }
 
@@ -263,13 +294,15 @@ function renderBrowseOptions() {
 
 $("#browseSelect").addEventListener("change", (e) => {
   browseOnly = e.target.value || null;
-  if (browseOnly) selected = selected && selected.sourceId === browseOnly ? selected : null;
+  selected = null;
+  candidates = []; // let the cached gallery for this selection paint instantly
   loadDiscover();
 });
 
 function browseSource(id) {
   browseOnly = id;
   selected = null;
+  candidates = [];
   renderBrowseOptions();
   showPage("discover");
   loadDiscover();
@@ -526,35 +559,15 @@ async function loadLibrary() {
       : libraryKind === "saved"
         ? "Nothing saved for later yet.<br />Press ⤓ on any wallpaper to park it here."
         : "No favorites yet.<br />Hover a wallpaper and press ♥ to keep it forever.";
-  // Lazy thumbnails: cards render instantly; each thumbnail is generated
-  // (and disk-cached) only when its card scrolls into view. This is what
-  // keeps the Library tab from lagging on open.
-  if (thumbObserver) thumbObserver.disconnect();
-  thumbObserver = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        const img = entry.target;
-        thumbObserver.unobserve(img);
-        const path = img.dataset.thumbFor;
-        invoke("library_thumb", { path })
-          .then((thumb) => {
-            img.src = localimg(thumb || path);
-          })
-          .catch(() => {
-            img.src = localimg(path);
-          });
-      }
-    },
-    { rootMargin: "240px" }
-  );
-
+  // Images load lazily straight from disk via the asset protocol; the
+  // browser decodes/resizes them natively. No backend round-trips per card,
+  // so switching to Library is instant.
   const manageable = libraryKind === "favorites" || libraryKind === "saved";
   for (const item of items) {
     const card = document.createElement("div");
     card.className = "card";
     card.innerHTML = `
-      <img loading="lazy" decoding="async" data-thumb-for="${escapeHtml(item.path)}" alt="" />
+      <img loading="lazy" decoding="async" src="${localimg(item.path)}" alt="" />
       <div class="meta">
         <div style="min-width:0">
           <div class="t">${escapeHtml(item.name)}</div>
@@ -566,8 +579,6 @@ async function loadLibrary() {
           ${manageable ? `<button class="iconbtn danger-btn" data-act="remove" title="Remove from library">✕</button>` : ""}
         </div>
       </div>`;
-    const img = card.querySelector("img");
-    thumbObserver.observe(img);
     card.addEventListener("click", async (e) => {
       const actBtn = e.target.closest("[data-act]");
       if (actBtn) {
@@ -603,7 +614,7 @@ async function loadLibrary() {
 }
 
 // ------------------------------------------------------------------ wiring
-$("#btnRefresh").addEventListener("click", loadDiscover);
+$("#btnRefresh").addEventListener("click", () => loadDiscover(true));
 $("#btnShuffle").addEventListener("click", surpriseMe);
 $("#btnApplyHero").addEventListener("click", () => {
   if (selected) applyCandidate(selected);

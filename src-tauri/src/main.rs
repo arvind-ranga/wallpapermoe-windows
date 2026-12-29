@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+﻿#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod scheduler;
 mod settings;
@@ -61,25 +61,74 @@ fn save_settings(state: tauri::State<'_, AppState>, new_settings: Settings) -> R
     settings::save(&new_settings)
 }
 
+fn gallery_fingerprint(s: &Settings) -> String {
+    settings::hash_str(&format!(
+        "{:?}|{}|{}|{}",
+        s.enabled_sources, s.query, s.bing_market, s.quality
+    ))
+}
+
+fn gallery_cache_path() -> std::path::PathBuf {
+    settings::cache_dir().join("gallery.json")
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GalleryCacheFile {
+    fingerprint: String,
+    result: DiscoverResult,
+}
+
+fn effective_settings(s: &Settings, only: &Option<String>) -> Settings {
+    let mut s = s.clone();
+    if let Some(id) = only {
+        if !id.is_empty() {
+            s.enabled_sources = vec![id.clone()];
+        }
+    }
+    s
+}
+
 #[tauri::command]
 async fn discover(
     state: tauri::State<'_, AppState>,
     only: Option<String>,
 ) -> Result<DiscoverResult, String> {
-    let mut s = state.settings.lock().unwrap().clone();
-    // "Browse one source": temporarily fetch from just that source without
-    // changing the user's enabled set.
-    if let Some(id) = only {
-        if !id.is_empty() {
-            s.enabled_sources = vec![id];
-        }
-    }
-    tauri::async_runtime::spawn_blocking(move || {
+    let base = state.settings.lock().unwrap().clone();
+    let s = effective_settings(&base, &only);
+    let fingerprint = gallery_fingerprint(&s);
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let (candidates, errors) = sources::discover(&s);
         DiscoverResult { candidates, errors }
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    // Persist for instant next launch (the frontend decides when to re-fetch).
+    let cache = GalleryCacheFile {
+        fingerprint,
+        result: result.clone(),
+    };
+    if let Ok(text) = serde_json::to_string(&cache) {
+        let _ = std::fs::create_dir_all(settings::cache_dir());
+        let _ = std::fs::write(gallery_cache_path(), text);
+    }
+    Ok(result)
+}
+
+/// Returns the last fetched gallery instantly if it still matches the current
+/// settings (enabled sources / query / quality); the frontend then re-fetches
+/// in the background. This is what makes launching the app feel instant.
+#[tauri::command]
+fn cached_discover(state: tauri::State<'_, AppState>, only: Option<String>) -> Option<DiscoverResult> {
+    let base = state.settings.lock().unwrap().clone();
+    let expected = gallery_fingerprint(&effective_settings(&base, &only));
+    let text = std::fs::read_to_string(gallery_cache_path()).ok()?;
+    let cache: GalleryCacheFile = serde_json::from_str(&text).ok()?;
+    if cache.fingerprint == expected {
+        Some(cache.result)
+    } else {
+        None
+    }
 }
 
 #[tauri::command]
@@ -316,7 +365,7 @@ fn delete_library_file(path: String, kind: String) -> Result<(), String> {
     }
     if let Some(current) = wallpaper::current_wallpaper_path() {
         if current.to_string_lossy().to_lowercase() == path.to_lowercase() {
-            return Err("This is your current wallpaper — apply a different one first.".into());
+            return Err("This is your current wallpaper â€” apply a different one first.".into());
         }
     }
     let dir = settings::library_dir(&kind);
@@ -482,67 +531,6 @@ fn timestamp() -> String {
     )
 }
 
-// ------------------------------------------------------------ local images
-
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out: Vec<u8> = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() + 1 && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
-            if let Ok(v) = u8::from_str_radix(hex, 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        }
-        if bytes[i] == b'+' {
-            out.push(b' ');
-        } else {
-            out.push(bytes[i]);
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).to_string()
-}
-
-fn mime_for(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .as_deref()
-    {
-        Some("png") => "image/png",
-        Some("webp") => "image/webp",
-        Some("bmp") => "image/bmp",
-        Some("gif") => "image/gif",
-        Some("jpg") | Some("jpeg") => "image/jpeg",
-        _ => "application/octet-stream",
-    }
-}
-
-fn local_image_response(request: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
-    let uri = request.uri().to_string();
-    let query = uri.split('?').nth(1).unwrap_or("");
-    let mut path_str = String::new();
-    for pair in query.split('&') {
-        if let Some(v) = pair.strip_prefix("path=") {
-            path_str = percent_decode(v);
-            break;
-        }
-    }
-    let path = Path::new(&path_str);
-    match std::fs::read(path) {
-        Ok(bytes) => tauri::http::Response::builder()
-            .header("Content-Type", mime_for(path))
-            .header("Cache-Control", "no-store")
-            .body(bytes)
-            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
-        Err(_) => tauri::http::Response::new(Vec::new()),
-    }
-}
-
 /// Diagnostic mode: `WallpaperMoe.exe --probe` fetches every enabled source,
 /// writes per-source counts/timings to probe.log beside the EXE, and exits.
 /// No window is opened and the wallpaper is NOT changed.
@@ -573,9 +561,9 @@ fn run_probe_and_exit() {
         lines.push_str(&format!("  ERROR {id}: {e}\n"));
     }
     if cands.is_empty() {
-        lines.push_str("  RESULT: no candidates — check network or enable other sources.\n");
+        lines.push_str("  RESULT: no candidates â€” check network or enable other sources.\n");
     } else {
-        lines.push_str("  RESULT: OK — gallery should load in the app.\n");
+        lines.push_str("  RESULT: OK â€” gallery should load in the app.\n");
     }
     let dir = settings::base_dir();
     let _ = std::fs::create_dir_all(&dir);
@@ -601,13 +589,11 @@ fn main() {
         .manage(AppState {
             settings: Mutex::new(initial),
         })
-        .register_uri_scheme_protocol("localimg", |_ctx, request| {
-            local_image_response(&request)
-        })
         .invoke_handler(tauri::generate_handler![
             get_settings,
             save_settings,
             discover,
+            cached_discover,
             apply_candidate,
             next_random,
             save_to_library,
