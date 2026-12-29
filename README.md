@@ -4,6 +4,27 @@
 
 Download it, double-click it, pick a picture. That's the whole setup.
 
+## Screenshots
+
+<p align="center"><img src="docs/screenshots/1-discover.png" alt="WallpaperMoe Discover — mixed-source gallery with hero preview" width="100%"></p>
+
+<p align="center"><strong>Discover</strong> — every enabled source mixed into one gallery; click to preview, Apply / Favorite / Save / Download hi-res</p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/2-sources.png" alt="Wallpaper sources with per-source toggles"></td>
+    <td width="50%"><img src="docs/screenshots/3-auto-rotate.png" alt="Auto-rotate schedule via Task Scheduler, zero idle RAM"></td>
+  </tr>
+  <tr>
+    <td align="center"><strong>Sources</strong> — toggle many, mix them all; browse one at a time</td>
+    <td align="center"><strong>Auto-rotate</strong> — Task Scheduler powered, 0 MB idle RAM</td>
+  </tr>
+</table>
+
+<p align="center"><img src="docs/screenshots/4-settings.png" alt="Settings — fit modes, download quality, cache management" width="100%"></p>
+
+<p align="center"><strong>Settings</strong> — fit modes, global quality (Auto/1080p/2K/4K), cache size + cleanup</p>
+
 ---
 
 ## Get it
