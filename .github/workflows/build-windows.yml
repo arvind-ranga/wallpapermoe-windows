@@ -1,0 +1,25 @@
+name: Build Windows app
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test
+        run: cargo test
+      - name: Build portable executable
+        run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wallpapermoe-windows-portable
+          path: target/release/wallpapermoe.exe
