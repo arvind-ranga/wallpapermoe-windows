@@ -19,6 +19,7 @@ const WS_CHILD: u32 = 0x40000000;
 const WS_TABSTOP: u32 = 0x00010000;
 const CBS_DROPDOWNLIST: u32 = 0x0003;
 const ES_AUTOHSCROLL: u32 = 0x0080;
+const ES_NUMBER: u32 = 0x2000;
 const CB_ADDSTRING: u32 = 0x0143;
 const CB_SETCURSEL: u32 = 0x014e;
 const CB_GETCURSEL: u32 = 0x0147;
@@ -28,7 +29,8 @@ const SPIF_SENDCHANGE: u32 = 2;
 const TIMER_ID: usize = 7;
 const MAX_RESPONSE_BYTES: usize = 24 * 1024 * 1024;
 const MAX_FEED_BYTES: usize = 2 * 1024 * 1024;
-const USER_AGENT: &str = "WallpaperMoeDesktop/0.1";
+const MAX_ROTATION_MINUTES: u32 = 10_080;
+const USER_AGENT: &str = "WallpaperMoeDesktop/0.2.0";
 
 const ID_SOURCE: usize = 100;
 const ID_INTERVAL: usize = 101;
@@ -37,6 +39,31 @@ const ID_NEXT: usize = 103;
 const ID_START: usize = 104;
 const ID_STOP: usize = 105;
 const ID_STATUS: usize = 106;
+const ID_API_KEY: usize = 107;
+const ID_SAVE_FAVORITE: usize = 108;
+const ID_SAVE_LATER: usize = 109;
+const SOURCE_NAMES: [&str; 20] = [
+    "Bing Daily",
+    "Wallhaven (SFW)",
+    "NASA APOD",
+    "Custom HTTPS URL or JSON feed",
+    "Local folder",
+    "Windows Spotlight",
+    "Wikipedia Picture of the Day",
+    "Unsplash",
+    "Nekos.best",
+    "Picsum",
+    "Google Pixel Wallpapers",
+    "OWalls",
+    "Lemmy community",
+    "Pixabay (API key)",
+    "Pexels Photos (API key)",
+    "Xiaomi Pandora",
+    "Spotlight archive",
+    "Any public source (random)",
+    "Favorites",
+    "Saved for later",
+];
 
 #[derive(Default)]
 struct AppState {
@@ -44,8 +71,10 @@ struct AppState {
     source: usize,
     interval: usize,
     input: usize,
+    input_label: usize,
+    api_key: usize,
     status: usize,
-    active: bool,
+    current_image: String,
 }
 
 static STATE: OnceLock<Mutex<AppState>> = OnceLock::new();
@@ -205,8 +234,8 @@ pub fn run() {
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             100,
             100,
-            620,
-            350,
+            640,
+            390,
             null_mut(),
             null_mut(),
             instance,
@@ -260,11 +289,17 @@ unsafe extern "system" fn window_proc(
         }
         WM_COMMAND => {
             let control_id = w_param & 0xffff;
+            let notification_code = (w_param >> 16) & 0xffff;
             match control_id {
                 ID_NEXT => apply_next(),
                 ID_START => start_rotation(),
                 ID_STOP => stop_rotation(),
-                ID_SOURCE | ID_INTERVAL => save_settings(),
+                ID_SAVE_FAVORITE => save_favorite(),
+                ID_SAVE_LATER => save_for_later(),
+                ID_SOURCE if notification_code == 1 => {
+                    update_input_label();
+                    save_settings();
+                }
                 _ => {}
             }
             0
@@ -301,13 +336,7 @@ fn create_controls(window: Handle, state: &mut AppState) {
         (24, 48, 550, 180),
         ID_SOURCE,
     ) as usize;
-    for source in [
-        "Bing Daily",
-        "Wallhaven (SFW random)",
-        "NASA Picture of the Day",
-        "Custom URL or JSON feed",
-        "Local folder",
-    ] {
+    for source in SOURCE_NAMES {
         let item = wide(source);
         unsafe {
             SendMessageW(
@@ -320,14 +349,14 @@ fn create_controls(window: Handle, state: &mut AppState) {
     }
     unsafe { SendMessageW(state.source as Handle, CB_SETCURSEL, 0, 0) };
 
-    create_control(
+    state.input_label = create_control(
         window,
         "STATIC",
-        "Custom feed URL or local folder (optional)",
+        "Options: query, country, community, URL, or folder",
         WS_CHILD | WS_VISIBLE,
         (24, 88, 500, 22),
         0,
-    );
+    ) as usize;
     state.input = create_control(
         window,
         "EDIT",
@@ -340,38 +369,26 @@ fn create_controls(window: Handle, state: &mut AppState) {
     create_control(
         window,
         "STATIC",
-        "Change wallpaper every",
+        "Interval in minutes (1-10080)",
         WS_CHILD | WS_VISIBLE,
-        (24, 158, 200, 22),
+        (24, 154, 260, 22),
         0,
     );
     state.interval = create_control(
         window,
-        "COMBOBOX",
-        "",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
-        (24, 182, 200, 150),
+        "EDIT",
+        "60",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER,
+        (24, 178, 110, 28),
         ID_INTERVAL,
     ) as usize;
-    for interval in ["1 hour", "3 hours", "6 hours", "12 hours", "Daily"] {
-        let item = wide(interval);
-        unsafe {
-            SendMessageW(
-                state.interval as Handle,
-                CB_ADDSTRING,
-                0,
-                item.as_ptr() as isize,
-            )
-        };
-    }
-    unsafe { SendMessageW(state.interval as Handle, CB_SETCURSEL, 0, 0) };
 
     create_control(
         window,
         "BUTTON",
         "Set next wallpaper",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-        (250, 178, 150, 34),
+        (160, 176, 150, 34),
         ID_NEXT,
     );
     create_control(
@@ -379,7 +396,7 @@ fn create_controls(window: Handle, state: &mut AppState) {
         "BUTTON",
         "Start rotation",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-        (410, 178, 120, 34),
+        (320, 176, 130, 34),
         ID_START,
     );
     create_control(
@@ -387,18 +404,53 @@ fn create_controls(window: Handle, state: &mut AppState) {
         "BUTTON",
         "Stop",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-        (250, 222, 90, 32),
+        (460, 176, 90, 34),
         ID_STOP,
+    );
+    create_control(
+        window,
+        "STATIC",
+        "API key (Pixabay or Pexels; kept only in memory)",
+        WS_CHILD | WS_VISIBLE,
+        (24, 220, 420, 22),
+        0,
+    );
+    state.api_key = create_control(
+        window,
+        "EDIT",
+        "",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+        (24, 244, 550, 28),
+        ID_API_KEY,
+    ) as usize;
+    create_control(
+        window,
+        "BUTTON",
+        "Save current to favorites",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+        (24, 288, 180, 34),
+        ID_SAVE_FAVORITE,
+    );
+    create_control(
+        window,
+        "BUTTON",
+        "Save for later",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+        (220, 288, 150, 34),
+        ID_SAVE_LATER,
     );
     state.status = create_control(
         window,
         "STATIC",
-        "Ready. Online wallpapers are cached only for the current desktop image.",
+        "Ready. Current online image uses one temporary cache file.",
         WS_CHILD | WS_VISIBLE,
-        (24, 275, 550, 32),
+        (24, 335, 580, 32),
         ID_STATUS,
     ) as usize;
     load_settings(state);
+    let source =
+        unsafe { SendMessageW(state.source as Handle, CB_GETCURSEL, 0, 0) }.max(0) as usize;
+    set_input_label(state.input_label as Handle, source);
 }
 
 fn create_control(
@@ -433,27 +485,35 @@ fn create_control(
 fn apply_next() {
     save_settings();
     set_status("Finding a wallpaper...");
-    let (source, custom) = read_inputs();
-    match choose_image(source, &custom) {
+    let (source, custom, api_key) = read_inputs();
+    match choose_image(source, &custom, &api_key) {
         Ok(image) => match apply_image(image) {
-            Ok(title) => set_status(&format!("Applied: {title}")),
+            Ok((title, path)) => {
+                if let Some(state) = STATE.get()
+                    && let Ok(mut state) = state.lock()
+                {
+                    state.current_image = path;
+                }
+                set_status(&format!("Applied: {title}"));
+            }
             Err(error) => set_status(&format!("Could not apply wallpaper: {error}")),
         },
         Err(error) => set_status(&format!("Could not get a wallpaper: {error}")),
     }
 }
 
-fn read_inputs() -> (usize, String) {
+fn read_inputs() -> (usize, String, String) {
     let Some(state) = STATE.get() else {
-        return (0, String::new());
+        return (0, String::new(), String::new());
     };
     let Ok(state) = state.lock() else {
-        return (0, String::new());
+        return (0, String::new(), String::new());
     };
     let source =
         unsafe { SendMessageW(state.source as Handle, CB_GETCURSEL, 0, 0) }.max(0) as usize;
     let custom = get_text(state.input as Handle);
-    (source, custom)
+    let api_key = get_text(state.api_key as Handle);
+    (source, custom, api_key)
 }
 
 fn get_text(window: Handle) -> String {
@@ -468,29 +528,35 @@ fn get_text(window: Handle) -> String {
 }
 
 fn start_rotation() {
+    let Some(state) = STATE.get() else { return };
+    let Ok(state) = state.lock() else { return };
+    let interval_text = get_text(state.interval as Handle);
+    let Ok(minutes) = parse_interval(&interval_text) else {
+        drop(state);
+        set_status("Enter a rotation interval from 1 to 10080 minutes.");
+        return;
+    };
+    drop(state);
     save_settings();
     let Some(state) = STATE.get() else { return };
-    let Ok(mut state) = state.lock() else { return };
-    let selection =
-        unsafe { SendMessageW(state.interval as Handle, CB_GETCURSEL, 0, 0) }.max(0) as usize;
-    let hours = [1u32, 3, 6, 12, 24].get(selection).copied().unwrap_or(1);
-    let milliseconds = hours.saturating_mul(60 * 60 * 1000);
+    let Ok(state) = state.lock() else { return };
+    let milliseconds = minutes.saturating_mul(60 * 1000);
     if unsafe { SetTimer(state.window as Handle, TIMER_ID, milliseconds, null_mut()) } == 0 {
         drop(state);
         set_status("Windows could not start the rotation timer.");
         return;
     }
-    state.active = true;
     drop(state);
-    set_status(&format!("Rotation is on. Next change in {hours} hour(s)."));
+    set_status(&format!(
+        "Rotation is on. Next change in {minutes} minute(s)."
+    ));
 }
 
 fn stop_rotation() {
     if let Some(state) = STATE.get()
-        && let Ok(mut state) = state.lock()
+        && let Ok(state) = state.lock()
     {
         unsafe { KillTimer(state.window as Handle, TIMER_ID) };
-        state.active = false;
     }
     set_status("Rotation is off.");
 }
@@ -500,6 +566,83 @@ fn set_status(message: &str) {
     let Ok(state) = state.lock() else { return };
     let message = wide(message);
     unsafe { SetWindowTextW(state.status as Handle, message.as_ptr()) };
+}
+
+fn update_input_label() {
+    let Some(state) = STATE.get() else { return };
+    let Ok(state) = state.lock() else { return };
+    let source =
+        unsafe { SendMessageW(state.source as Handle, CB_GETCURSEL, 0, 0) }.max(0) as usize;
+    set_input_label(state.input_label as Handle, source);
+}
+
+fn set_input_label(label: Handle, source: usize) {
+    let hint = match source {
+        0 => "Bing market code (for example en-US; blank uses en-US)",
+        1 => "Wallhaven search query (blank uses a safe random search)",
+        2 | 6 | 9 | 15 | 16 | 17 | 18 | 19 => "No option needed for this source",
+        3 => "HTTPS image URL or JSON/text feed URL",
+        4 => "Local image folder path",
+        5 => "Spotlight country code (for example US)",
+        7 => "Unsplash search terms (blank uses wallpaper photos)",
+        8 => "Nekos.best category (blank uses neko)",
+        10 => "Google Pixel category (blank uses all categories)",
+        11 => "OWalls style: all, light, or dark",
+        12 => "Lemmy community (for example pics@lemmy.world)",
+        13 | 14 => "Search terms",
+        _ => "Source options",
+    };
+    let hint = wide(hint);
+    unsafe { SetWindowTextW(label, hint.as_ptr()) };
+}
+
+fn save_favorite() {
+    save_current_to("favorites", "Saved to Favorites.");
+}
+
+fn save_for_later() {
+    save_current_to("saved-for-later", "Saved for later.");
+}
+
+fn save_current_to(folder: &str, success: &str) {
+    let current = STATE
+        .get()
+        .and_then(|state| state.lock().ok())
+        .map(|state| state.current_image.clone())
+        .filter(|path| !path.is_empty());
+    let Some(current) = current else {
+        set_status("Set a wallpaper before saving it to favorites.");
+        return;
+    };
+    let Some(directory) = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .map(|path| path.join(folder))
+    else {
+        set_status("Could not locate the portable app folder.");
+        return;
+    };
+    if let Err(error) = fs::create_dir_all(&directory) {
+        set_status(&format!("Could not create the favorites folder: {error}"));
+        return;
+    }
+    let extension = Path::new(&current)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("jpg");
+    let name = format!(
+        "favorite-{}.{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default(),
+        extension
+    );
+    if let Err(error) = fs::copy(current, directory.join(name)) {
+        set_status(&format!("Could not save this wallpaper: {error}"));
+        return;
+    }
+    set_status(success);
 }
 
 fn settings_path() -> Option<PathBuf> {
@@ -516,11 +659,11 @@ fn save_settings() {
         (
             unsafe { SendMessageW(state.source as Handle, CB_GETCURSEL, 0, 0) }.max(0),
             get_text(state.input as Handle),
-            unsafe { SendMessageW(state.interval as Handle, CB_GETCURSEL, 0, 0) }.max(0),
+            get_text(state.interval as Handle),
         )
     };
     let Some(path) = settings_path() else { return };
-    let content = format!("{source}\n{interval}\n{custom}");
+    let content = format!("v2\n{source}\n{interval}\n{custom}");
     if fs::write(path, content).is_err() {
         set_status("Settings could not be saved beside the app. The app can still run.");
     }
@@ -532,24 +675,43 @@ fn load_settings(state: &mut AppState) {
         return;
     };
     let mut lines = content.lines();
-    if let Some(source) = lines
-        .next()
+    let first = lines.next().unwrap_or_default();
+    let versioned = first == "v2";
+    let source_line = if versioned { lines.next() } else { Some(first) };
+    if let Some(source) = source_line
         .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| *value < 5)
+        .filter(|value| *value < SOURCE_NAMES.len())
     {
         unsafe { SendMessageW(state.source as Handle, CB_SETCURSEL, source, 0) };
     }
-    if let Some(interval) = lines
-        .next()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| *value < 5)
-    {
-        unsafe { SendMessageW(state.interval as Handle, CB_SETCURSEL, interval, 0) };
+    let interval = if versioned {
+        lines.next().and_then(|value| parse_interval(value).ok())
+    } else {
+        lines
+            .next()
+            .and_then(|value| value.parse::<usize>().ok())
+            .and_then(legacy_interval_minutes)
+    };
+    if let Some(interval) = interval {
+        let interval = wide(&interval.to_string());
+        unsafe { SetWindowTextW(state.interval as Handle, interval.as_ptr()) };
     }
     if let Some(custom) = lines.next() {
         let custom = wide(custom);
         unsafe { SetWindowTextW(state.input as Handle, custom.as_ptr()) };
     }
+}
+
+fn parse_interval(value: &str) -> Result<u32, ()> {
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|minutes| (1..=MAX_ROTATION_MINUTES).contains(minutes))
+        .ok_or(())
+}
+
+fn legacy_interval_minutes(index: usize) -> Option<u32> {
+    [60, 180, 360, 720, 1440].get(index).copied()
 }
 
 #[derive(Debug)]
@@ -559,13 +721,43 @@ struct ImageCandidate {
     downloaded: Option<(Vec<u8>, String)>,
 }
 
-fn choose_image(source: usize, custom: &str) -> Result<ImageCandidate, String> {
+fn choose_image(source: usize, custom: &str, api_key: &str) -> Result<ImageCandidate, String> {
     let candidates = match source {
-        0 => fetch_bing()?,
-        1 => fetch_wallhaven()?,
+        0 => fetch_bing(custom)?,
+        1 => fetch_wallhaven(custom)?,
         2 => fetch_nasa()?,
         3 => fetch_custom(custom)?,
         4 => fetch_local_folder(custom)?,
+        5 => fetch_spotlight(custom)?,
+        6 => fetch_wikipedia()?,
+        7 => fetch_unsplash(custom)?,
+        8 => fetch_nekos(custom)?,
+        9 => fetch_picsum()?,
+        10 => fetch_pixel(custom)?,
+        11 => fetch_owalls(custom)?,
+        12 => fetch_lemmy(custom)?,
+        13 => fetch_pixabay(custom, api_key)?,
+        14 => fetch_pexels(custom, api_key)?,
+        15 => fetch_pandora()?,
+        16 => fetch_peapix()?,
+        17 => {
+            let sources = [0usize, 1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16];
+            let selected = sources[random_index(sources.len())];
+            return choose_image(selected, "", "");
+        }
+        18 | 19 => {
+            let folder = if source == 18 {
+                "favorites"
+            } else {
+                "saved-for-later"
+            };
+            let directory = std::env::current_exe()
+                .map_err(|error| error.to_string())?
+                .parent()
+                .ok_or("Could not locate the portable app folder.")?
+                .join(folder);
+            fetch_local_folder(&directory.to_string_lossy())?
+        }
         _ => return Err("Unknown source.".into()),
     };
     if candidates.is_empty() {
@@ -578,25 +770,45 @@ fn choose_image(source: usize, custom: &str) -> Result<ImageCandidate, String> {
         .expect("index is in range"))
 }
 
-fn fetch_bing() -> Result<Vec<ImageCandidate>, String> {
-    let (body, _) =
-        http_get("https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=8&mkt=en-US")?;
+fn fetch_bing(market: &str) -> Result<Vec<ImageCandidate>, String> {
+    let market = if market.trim().is_empty() {
+        "en-US"
+    } else {
+        market.trim()
+    };
+    let market_bytes = market.as_bytes();
+    if market_bytes.len() != 5
+        || !market_bytes[..2].iter().all(u8::is_ascii_alphabetic)
+        || market_bytes[2] != b'-'
+        || !market_bytes[3..].iter().all(u8::is_ascii_alphabetic)
+    {
+        return Err("Enter a Bing market code such as en-US.".into());
+    }
+    let url = format!("https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=8&mkt={market}");
+    let (body, _) = http_get(&url)?;
     let text = String::from_utf8_lossy(&body);
     let mut urls = json_strings(&text, &["url"]);
     for url in &mut urls {
         if url.starts_with('/') {
             *url = format!("https://www.bing.com{url}");
-        } else if url.starts_with("https://") {
-        } else {
+        } else if !url.starts_with("https://") {
             *url = format!("https://www.bing.com/{url}");
         }
     }
     Ok(to_candidates(urls, "Bing"))
 }
 
-fn fetch_wallhaven() -> Result<Vec<ImageCandidate>, String> {
-    let url = "https://wallhaven.cc/api/v1/search?categories=100&purity=100&sorting=random&atleast=1920x1080";
-    let (body, _) = http_get(url)?;
+fn fetch_wallhaven(query: &str) -> Result<Vec<ImageCandidate>, String> {
+    let query = if query.trim().is_empty() {
+        "nature"
+    } else {
+        query.trim()
+    };
+    let url = format!(
+        "https://wallhaven.cc/api/v1/search?q={}&categories=100&purity=100&sorting=random&atleast=1920x1080",
+        url_encode(query)
+    );
+    let (body, _) = http_get(&url)?;
     Ok(to_candidates(
         json_strings(&String::from_utf8_lossy(&body), &["path"]),
         "Wallhaven",
@@ -604,11 +816,264 @@ fn fetch_wallhaven() -> Result<Vec<ImageCandidate>, String> {
 }
 
 fn fetch_nasa() -> Result<Vec<ImageCandidate>, String> {
-    let (body, _) = http_get("https://api.nasa.gov/planetary/apod?api_key=DEMO_KEY")?;
+    let (body, _) = http_get("https://api.nasa.gov/planetary/apod?api_key=DEMO_KEY&count=30")?;
     let text = String::from_utf8_lossy(&body);
     let mut urls = json_strings(&text, &["hdurl", "url"]);
-    urls.retain(|url| !url.to_ascii_lowercase().contains("youtube.com"));
+    urls.retain(|url| {
+        url.starts_with("https://")
+            && !url.to_ascii_lowercase().contains("youtube.com")
+            && !url.to_ascii_lowercase().contains("youtu.be")
+    });
     Ok(to_candidates(urls, "NASA APOD"))
+}
+
+fn fetch_spotlight(country: &str) -> Result<Vec<ImageCandidate>, String> {
+    let country = if country.trim().is_empty() {
+        "US"
+    } else {
+        country.trim()
+    };
+    if country.len() != 2
+        || !country
+            .chars()
+            .all(|character| character.is_ascii_alphabetic())
+    {
+        return Err("Enter a two-letter Spotlight country code such as US.".into());
+    }
+    let country = country.to_ascii_uppercase();
+    let url = format!(
+        "https://fd.api.iris.microsoft.com/v4/api/selection?country={country}&locale=en-{country}&fmt=json&placement=88000820&bcnt=12"
+    );
+    let (body, _) = http_get(&url)?;
+    let outer = String::from_utf8_lossy(&body);
+    let mut urls = Vec::new();
+    for item in json_strings(&outer, &["item"]) {
+        urls.extend(json_strings(&item, &["asset"]));
+    }
+    Ok(to_candidates(urls, "Windows Spotlight"))
+}
+
+fn fetch_peapix() -> Result<Vec<ImageCandidate>, String> {
+    let url = format!(
+        "https://peapix.com/spotlight/feed?n=24&_={}",
+        random_index(1_000_000_000)
+    );
+    let (body, _) = http_get(&url)?;
+    Ok(to_candidates(
+        json_strings(&String::from_utf8_lossy(&body), &["fullUrl"]),
+        "Spotlight archive",
+    ))
+}
+
+fn fetch_wikipedia() -> Result<Vec<ImageCandidate>, String> {
+    let days_ago = random_index(30) as i64;
+    let (year, month, day) = civil_date(unix_days_now() - days_ago);
+    let url = format!(
+        "https://api.wikimedia.org/feed/v1/wikipedia/en/featured/{year:04}/{month:02}/{day:02}"
+    );
+    let (body, _) = http_get(&url)?;
+    Ok(to_candidates(
+        json_strings(&String::from_utf8_lossy(&body), &["source"]),
+        "Wikipedia Picture of the Day",
+    ))
+}
+
+fn fetch_unsplash(query: &str) -> Result<Vec<ImageCandidate>, String> {
+    let query = if query.trim().is_empty() {
+        "wallpaper"
+    } else {
+        query.trim()
+    };
+    let url = format!(
+        "https://unsplash.com/napi/photos/random?count=30&content_filter=high&query={}",
+        url_encode(query)
+    );
+    let (body, _) = http_get(&url)?;
+    Ok(to_candidates(
+        json_strings(&String::from_utf8_lossy(&body), &["raw"]),
+        "Unsplash",
+    ))
+}
+
+fn fetch_nekos(category: &str) -> Result<Vec<ImageCandidate>, String> {
+    let category = if category.trim().is_empty() {
+        "neko"
+    } else {
+        category.trim()
+    };
+    if !category
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'))
+    {
+        return Err("Nekos.best category may contain only letters, numbers, - and _.".into());
+    }
+    let url = format!("https://nekos.best/api/v2/{category}?amount=20");
+    let (body, _) = http_get(&url)?;
+    Ok(to_candidates(
+        json_strings(&String::from_utf8_lossy(&body), &["url"]),
+        "Nekos.best",
+    ))
+}
+
+fn fetch_picsum() -> Result<Vec<ImageCandidate>, String> {
+    let page = random_index(100) + 1;
+    let url = format!("https://picsum.photos/v2/list?page={page}&limit=100");
+    let (body, _) = http_get(&url)?;
+    let ids = json_strings(&String::from_utf8_lossy(&body), &["id"]);
+    Ok(to_candidates(
+        ids.into_iter()
+            .filter(|id| id.chars().all(|character| character.is_ascii_digit()))
+            .map(|id| format!("https://picsum.photos/id/{id}/1920/1080"))
+            .collect(),
+        "Picsum",
+    ))
+}
+
+fn fetch_pixel(category: &str) -> Result<Vec<ImageCandidate>, String> {
+    let (body, _) = http_get(
+        "https://api.github.com/repos/wacko1805/Pixel-Wallpapers/git/trees/main?recursive=1",
+    )?;
+    let category = category.trim();
+    let urls = json_strings(&String::from_utf8_lossy(&body), &["path"])
+        .into_iter()
+        .filter(|path| {
+            (path.to_ascii_lowercase().ends_with(".jpg")
+                || path.to_ascii_lowercase().ends_with(".png"))
+                && (category.is_empty() || path.starts_with(category))
+        })
+        .map(|path| {
+            format!(
+                "https://raw.githubusercontent.com/wacko1805/Pixel-Wallpapers/main/{}",
+                path.split('/')
+                    .map(url_encode)
+                    .collect::<Vec<_>>()
+                    .join("/")
+            )
+        })
+        .collect();
+    Ok(to_candidates(urls, "Google Pixel Wallpapers"))
+}
+
+fn fetch_owalls(style: &str) -> Result<Vec<ImageCandidate>, String> {
+    let (body, _) = http_get(
+        "https://gist.githubusercontent.com/tanujnotes/85e2d0343ace71e76615ac346fbff82b/raw",
+    )?;
+    let style = style.trim().to_ascii_lowercase();
+    let keys: &[&str] = match style.as_str() {
+        "" | "all" => &["light", "dark"],
+        "light" => &["light"],
+        "dark" => &["dark"],
+        _ => return Err("OWalls style must be all, light, or dark.".into()),
+    };
+    Ok(to_candidates(
+        json_strings(&String::from_utf8_lossy(&body), keys),
+        "OWalls",
+    ))
+}
+
+fn fetch_lemmy(community: &str) -> Result<Vec<ImageCandidate>, String> {
+    let community = if community.trim().is_empty() {
+        "pics@lemmy.world"
+    } else {
+        community.trim()
+    };
+    let url = format!(
+        "https://lemmy.ml/api/v3/post/list?community_name={}&limit=50&sort=New",
+        url_encode(community)
+    );
+    let (body, _) = http_get(&url)?;
+    let urls = json_strings(&String::from_utf8_lossy(&body), &["url", "thumbnail_url"])
+        .into_iter()
+        .filter(|url| is_image_url(url) || url.contains("/api/v3/image_proxy?"))
+        .collect();
+    Ok(to_candidates(urls, "Lemmy"))
+}
+
+fn fetch_pixabay(query: &str, api_key: &str) -> Result<Vec<ImageCandidate>, String> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return Err("Enter a Pixabay API key in the API key field.".into());
+    }
+    if !key
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric())
+    {
+        return Err("Pixabay API key may contain only letters and numbers.".into());
+    }
+    let query = if query.trim().is_empty() {
+        "wallpaper"
+    } else {
+        query.trim()
+    };
+    let url = format!(
+        "https://pixabay.com/api/?key={key}&q={}&image_type=photo&safesearch=true&per_page=50",
+        url_encode(query)
+    );
+    let (body, _) = http_get(&url)?;
+    Ok(to_candidates(
+        json_strings(&String::from_utf8_lossy(&body), &["largeImageURL"]),
+        "Pixabay",
+    ))
+}
+
+fn fetch_pexels(query: &str, api_key: &str) -> Result<Vec<ImageCandidate>, String> {
+    let key = api_key.trim();
+    if key.is_empty() || key.contains(['\r', '\n']) {
+        return Err("Enter a valid Pexels API key in the API key field.".into());
+    }
+    let query = if query.trim().is_empty() {
+        "wallpaper"
+    } else {
+        query.trim()
+    };
+    let url = format!(
+        "https://api.pexels.com/v1/search?query={}&orientation=landscape&per_page=50",
+        url_encode(query)
+    );
+    let (body, _) = http_get_with_headers(&url, &[("Authorization", key)])?;
+    Ok(to_candidates(
+        json_strings(
+            &String::from_utf8_lossy(&body),
+            &["large2x", "original", "large"],
+        ),
+        "Pexels",
+    ))
+}
+
+fn fetch_pandora() -> Result<Vec<ImageCandidate>, String> {
+    let seed = random_index(1_000_000_000);
+    let (index, _) = http_get("https://w.pandora.xiaomi.com/api/a1/gallery/index")?;
+    let channels = json_strings(&String::from_utf8_lossy(&index), &["tagId"]);
+    if channels.is_empty() {
+        return Err("Xiaomi Pandora did not return any wallpaper channels.".into());
+    }
+    let channel = channels
+        .get(random_index(channels.len()))
+        .expect("index is in range");
+    let url = format!(
+        "https://w.pandora.xiaomi.com/api/a1/lock/lock_view?page_size=30&channel_id={}&_vcode=1&_vname=0.2.0&_fver=20160831&_locale=en_US&_res=1920&_devid=wallpapermoe-{seed}&_nonce={seed}&_ts={}",
+        url_encode(channel),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or_default()
+    );
+    let (body, _) = http_get(&url)?;
+    let text = String::from_utf8_lossy(&body);
+    let roots = json_strings(&text, &["url_root"]);
+    let locators = json_strings(&text, &["locator"]);
+    let urls = roots
+        .into_iter()
+        .zip(locators)
+        .map(|(root, locator)| {
+            let root = root.replacen("http://", "https://", 1);
+            format!(
+                "{}webp/w4096/{locator}",
+                root.trim_end_matches('/').to_string() + "/"
+            )
+        })
+        .collect();
+    Ok(to_candidates(urls, "Xiaomi Pandora"))
 }
 
 fn fetch_custom(custom: &str) -> Result<Vec<ImageCandidate>, String> {
@@ -679,6 +1144,47 @@ fn to_candidates(urls: Vec<String>, source: &str) -> Vec<ImageCandidate> {
         .collect()
 }
 
+fn is_image_url(url: &str) -> bool {
+    let path = url.split('?').next().unwrap_or("").to_ascii_lowercase();
+    [".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"]
+        .iter()
+        .any(|extension| path.ends_with(extension))
+}
+
+fn url_encode(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+fn unix_days_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| (duration.as_secs() / 86_400) as i64)
+        .unwrap_or_default()
+}
+
+fn civil_date(days_since_epoch: i64) -> (i64, u32, u32) {
+    let days = days_since_epoch + 719_468;
+    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
+    let day_of_era = days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let mut year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+    year += i64::from(month <= 2);
+    (year, month as u32, day as u32)
+}
+
 fn random_index(length: usize) -> usize {
     let seed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -687,7 +1193,7 @@ fn random_index(length: usize) -> usize {
     seed.wrapping_mul(0x9e3779b97f4a7c15usize) % length
 }
 
-fn apply_image(candidate: ImageCandidate) -> Result<String, String> {
+fn apply_image(candidate: ImageCandidate) -> Result<(String, String), String> {
     let (bytes, content_type) = if let Some(downloaded) = candidate.downloaded {
         downloaded
     } else if candidate.location.starts_with("https://") {
@@ -764,7 +1270,7 @@ fn apply_image(candidate: ImageCandidate) -> Result<String, String> {
             }
         }
     }
-    Ok(candidate.title)
+    Ok((candidate.title, path.to_string_lossy().to_string()))
 }
 
 fn supported_image(path: &Path) -> bool {
@@ -778,10 +1284,24 @@ fn supported_image(path: &Path) -> bool {
 }
 
 fn http_get(url: &str) -> Result<(Vec<u8>, String), String> {
+    http_get_with_headers(url, &[])
+}
+
+fn http_get_with_headers(url: &str, headers: &[(&str, &str)]) -> Result<(Vec<u8>, String), String> {
     let (host, path) = parse_https_url(url)?;
     let agent = wide(USER_AGENT);
     let host_wide = wide(&host);
     let path_wide = wide(&path);
+    let header_text = headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect::<String>();
+    let header_text = wide(&header_text);
+    let (header_pointer, header_length) = if headers.is_empty() {
+        (null(), 0)
+    } else {
+        (header_text.as_ptr(), (header_text.len() - 1) as u32)
+    };
     let get = wide("GET");
     let session = unsafe { WinHttpOpen(agent.as_ptr(), 0, null(), null(), 0) };
     if session.is_null() {
@@ -827,7 +1347,8 @@ fn http_get(url: &str) -> Result<(Vec<u8>, String), String> {
         return Err("Could not enforce HTTPS-only source requests.".into());
     }
 
-    let sent = unsafe { WinHttpSendRequest(request, null(), 0, null_mut(), 0, 0, 0) };
+    let sent =
+        unsafe { WinHttpSendRequest(request, header_pointer, header_length, null_mut(), 0, 0, 0) };
     let received = sent != 0 && unsafe { WinHttpReceiveResponse(request, null_mut()) } != 0;
     if !received {
         unsafe {
@@ -937,4 +1458,35 @@ fn show_error(message: &str) {
     let message = wide(message);
     let title = wide("Wallpaper Moe Desktop");
     unsafe { MessageBoxW(null_mut(), message.as_ptr(), title.as_ptr(), 0x10) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{civil_date, legacy_interval_minutes, parse_interval, url_encode};
+
+    #[test]
+    fn accepts_custom_intervals_from_one_minute_to_seven_days() {
+        assert_eq!(parse_interval("1"), Ok(1));
+        assert_eq!(parse_interval("10080"), Ok(10080));
+        assert!(parse_interval("0").is_err());
+        assert!(parse_interval("10081").is_err());
+        assert!(parse_interval("1h").is_err());
+        assert_eq!(legacy_interval_minutes(0), Some(60));
+        assert_eq!(legacy_interval_minutes(4), Some(1440));
+        assert_eq!(legacy_interval_minutes(5), None);
+    }
+
+    #[test]
+    fn encodes_query_values_and_github_path_segments() {
+        assert_eq!(url_encode("wallpaper nature"), "wallpaper%20nature");
+        assert_eq!(
+            url_encode("Flowers & Plants/Blue"),
+            "Flowers%20%26%20Plants%2FBlue"
+        );
+    }
+
+    #[test]
+    fn converts_unix_epoch_to_calendar_date() {
+        assert_eq!(civil_date(0), (1970, 1, 1));
+    }
 }
